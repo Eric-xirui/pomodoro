@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Pomodoro Timer</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    display: flex; justify-content: center; align-items: center;
+    min-height: 100vh; background: #1a1a2e; color: #eee;
+    user-select: none; -webkit-user-select: none;
+  }
+
+  .container {
+    display: flex; flex-direction: column; align-items: center;
+    gap: 28px; padding: 40px 32px;
+  }
+
+  h1 { font-size: 1.6rem; font-weight: 600; letter-spacing: 0.02em; color: #e74c3c; }
+
+  .timer-wrapper { position: relative; width: 280px; height: 280px; }
+
+  .ring { transform: rotate(-90deg); width: 280px; height: 280px; }
+
+  .ring-bg {
+    fill: none; stroke: #2a2a4a; stroke-width: 8;
+  }
+
+  .ring-progress {
+    fill: none; stroke: #e74c3c; stroke-width: 8; stroke-linecap: round;
+    transition: stroke-dashoffset 0.3s linear, stroke 0.4s;
+  }
+
+  .ring-progress.break { stroke: #f39c12; }
+
+  .time {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    font-size: 4rem; font-weight: 300; font-variant-numeric: tabular-nums;
+    letter-spacing: 0.02em;
+  }
+
+  .mode-tabs {
+    display: flex; gap: 4px; background: #2a2a4a; border-radius: 28px; padding: 4px;
+  }
+
+  .mode-tab {
+    border: none; background: transparent; color: #888;
+    font-size: 0.85rem; font-weight: 500; padding: 8px 20px;
+    border-radius: 24px; cursor: pointer; transition: all 0.2s;
+  }
+
+  .mode-tab.active {
+    background: #e74c3c; color: #fff;
+  }
+
+  .mode-tab.break-active {
+    background: #f39c12;
+  }
+
+  .controls { display: flex; gap: 16px; align-items: center; }
+
+  .btn {
+    border: none; cursor: pointer; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    transition: transform 0.15s, background 0.2s;
+  }
+
+  .btn:active { transform: scale(0.95); }
+
+  .btn-start {
+    width: 64px; height: 64px; background: #e74c3c; font-size: 1.5rem; color: #fff;
+  }
+
+  .btn-start:hover { background: #c0392b; }
+
+  .btn-start.break-btn { background: #f39c12; }
+  .btn-start.break-btn:hover { background: #d68910; }
+
+  .btn-reset {
+    width: 44px; height: 44px; background: #2a2a4a; font-size: 1.1rem; color: #aaa;
+  }
+
+  .btn-reset:hover { background: #3a3a5a; color: #fff; }
+
+  .session-count {
+    font-size: 0.85rem; color: #888;
+  }
+
+  .session-count span { color: #e74c3c; font-weight: 600; }
+
+  @media (max-width: 400px) {
+    .timer-wrapper { width: 220px; height: 220px; }
+    .ring { width: 220px; height: 220px; }
+    .time { font-size: 3rem; }
+    h1 { font-size: 1.3rem; }
+  }
+</style>
+</head>
+<body>
+
+<div class="container">
+  <h1>Pomodoro</h1>
+
+  <div class="timer-wrapper">
+    <svg class="ring" viewBox="0 0 280 280">
+      <circle class="ring-bg" cx="140" cy="140" r="130"/>
+      <circle class="ring-progress" id="progressRing" cx="140" cy="140" r="130"/>
+    </svg>
+    <div class="time" id="timeDisplay">25:00</div>
+  </div>
+
+  <div class="mode-tabs" id="modeTabs">
+    <button class="mode-tab active" data-mode="work">Work</button>
+    <button class="mode-tab" data-mode="shortBreak">Short Break</button>
+    <button class="mode-tab" data-mode="longBreak">Long Break</button>
+  </div>
+
+  <div class="controls">
+    <button class="btn btn-reset" id="btnReset" title="Reset">&#x21bb;</button>
+    <button class="btn btn-start" id="btnStart" title="Start">&#9654;</button>
+  </div>
+
+  <div class="session-count" id="sessionCount">Sessions completed: <span>0</span></div>
+</div>
+
+<script>
+const MODES = {
+  work:       { label: 'Work',        seconds: 25 * 60, color: '#e74c3c' },
+  shortBreak: { label: 'Short Break', seconds:  5 * 60, color: '#f39c12' },
+  longBreak:  { label: 'Long Break',  seconds: 15 * 60, color: '#f39c12' },
+};
+
+const CIRCUMFERENCE = 2 * Math.PI * 130; // r=130
+
+let currentMode = 'work';
+let totalSeconds = MODES.work.seconds;
+let remainingSeconds = totalSeconds;
+let sessionCount = 0;
+let timerId = null;
+let startedAt = null;
+let elapsedBeforePause = 0;
+
+// DOM elements
+const timeDisplay = document.getElementById('timeDisplay');
+const progressRing = document.getElementById('progressRing');
+const btnStart = document.getElementById('btnStart');
+const btnReset = document.getElementById('btnReset');
+const modeTabs = document.getElementById('modeTabs');
+const sessionCountEl = document.getElementById('sessionCount').querySelector('span');
+
+// --- Audio ---
+let audioCtx = null;
+
+function playChime() {
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  const now = audioCtx.currentTime;
+  [0, 0.15, 0.3].forEach((delay, i) => {
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.connect(gain); gain.connect(audioCtx.destination);
+    osc.type = 'sine';
+    osc.frequency.value = i === 2 ? 880 : 660;
+    gain.gain.setValueAtTime(0.3, now + delay);
+    gain.gain.exponentialRampToValueAtTime(0.01, now + delay + 0.4);
+    osc.start(now + delay);
+    osc.stop(now + delay + 0.4);
+  });
+}
+
+function notify(title, body) {
+  if (Notification.permission === 'granted') {
+    new Notification(title, { body, icon: 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text y=".9em" font-size="90">🍅</text></svg>' });
+  }
+}
+
+// --- Rendering ---
+function formatTime(s) {
+  const m = Math.floor(s / 60);
+  const sec = s % 60;
+  return `${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
+}
+
+function updateDisplay() {
+  timeDisplay.textContent = formatTime(remainingSeconds);
+  const progress = 1 - (remainingSeconds / totalSeconds);
+  progressRing.style.strokeDasharray = CIRCUMFERENCE;
+  progressRing.style.strokeDashoffset = CIRCUMFERENCE * (1 - progress);
+
+  const isBreak = currentMode === 'shortBreak' || currentMode === 'longBreak';
+  progressRing.classList.toggle('break', isBreak);
+
+  // Update start button
+  btnStart.classList.toggle('break-btn', isBreak);
+  if (timerId) {
+    btnStart.innerHTML = '&#10074;&#10074;'; // pause icon
+  } else {
+    btnStart.innerHTML = '&#9654;'; // play icon
+  }
+
+  // Update mode tabs
+  modeTabs.querySelectorAll('.mode-tab').forEach(tab => {
+    tab.classList.toggle('active', tab.dataset.mode === currentMode && !isBreak);
+    tab.classList.toggle('break-active', tab.dataset.mode === currentMode && isBreak);
+  });
+
+  sessionCountEl.textContent = sessionCount;
+}
+
+function switchMode(mode) {
+  currentMode = mode;
+  totalSeconds = MODES[mode].seconds;
+  remainingSeconds = totalSeconds;
+  elapsedBeforePause = 0;
+  stopTimer();
+  updateDisplay();
+  saveState();
+}
+
+// --- Timer ---
+function tick() {
+  const elapsed = elapsedBeforePause + Math.floor((Date.now() - startedAt) / 1000);
+  remainingSeconds = Math.max(0, totalSeconds - elapsed);
+  updateDisplay();
+
+  if (remainingSeconds <= 0) {
+    onComplete();
+  }
+}
+
+function startTimer() {
+  if (timerId) return;
+  if (Notification.permission === 'default') Notification.requestPermission();
+  startedAt = Date.now();
+  timerId = setInterval(tick, 200);
+  updateDisplay();
+  saveState();
+}
+
+function stopTimer() {
+  if (!timerId) return;
+  elapsedBeforePause += Math.floor((Date.now() - startedAt) / 1000);
+  clearInterval(timerId);
+  timerId = null;
+  startedAt = null;
+  updateDisplay();
+  saveState();
+}
+
+function resetTimer() {
+  stopTimer();
+  remainingSeconds = totalSeconds;
+  elapsedBeforePause = 0;
+  updateDisplay();
+  saveState();
+}
+
+function onComplete() {
+  stopTimer();
+  playChime();
+
+  if (currentMode === 'work') {
+    sessionCount++;
+    const nextBreak = sessionCount % 4 === 0 ? 'longBreak' : 'shortBreak';
+    notify('Work session done!', `Take a ${MODES[nextBreak].label.toLowerCase()}.`);
+    switchMode(nextBreak);
+  } else {
+    notify('Break over!', 'Time to focus.');
+    switchMode('work');
+  }
+}
+
+// --- Mode switching ---
+modeTabs.addEventListener('click', (e) => {
+  const tab = e.target.closest('.mode-tab');
+  if (!tab) return;
+  switchMode(tab.dataset.mode);
+});
+
+// --- Controls ---
+btnStart.addEventListener('click', () => {
+  if (timerId) { stopTimer(); } else { startTimer(); }
+});
+
+btnReset.addEventListener('click', resetTimer);
+
+// --- Keyboard shortcuts ---
+document.addEventListener('keydown', (e) => {
+  if (e.code === 'Space') {
+    e.preventDefault();
+    if (timerId) { stopTimer(); } else { startTimer(); }
+  } else if (e.code === 'KeyR') {
+    resetTimer();
+  } else if (e.code === 'Digit1') {
+    switchMode('work');
+  } else if (e.code === 'Digit2') {
+    switchMode('shortBreak');
+  } else if (e.code === 'Digit3') {
+    switchMode('longBreak');
+  }
+});
+
+// --- Persistence ---
+function saveState() {
+  const state = {
+    currentMode,
+    totalSeconds,
+    remainingSeconds,
+    sessionCount,
+    elapsedBeforePause,
+    startedAt: timerId ? startedAt : null,
+  };
+  localStorage.setItem('pomodoro-state', JSON.stringify(state));
+}
+
+function loadState() {
+  const raw = localStorage.getItem('pomodoro-state');
+  if (!raw) return;
+  try {
+    const s = JSON.parse(raw);
+    currentMode = s.currentMode || 'work';
+    totalSeconds = s.totalSeconds || MODES.work.seconds;
+    remainingSeconds = s.remainingSeconds ?? totalSeconds;
+    sessionCount = s.sessionCount || 0;
+    elapsedBeforePause = s.elapsedBeforePause || 0;
+
+    // Resume running timer if it was active
+    if (s.startedAt) {
+      const sinceStart = Math.floor((Date.now() - s.startedAt) / 1000);
+      const totalElapsed = s.elapsedBeforePause + sinceStart;
+      remainingSeconds = Math.max(0, totalSeconds - totalElapsed);
+      if (remainingSeconds > 0) {
+        // Timer was still running — resume it
+        startedAt = s.startedAt;
+        elapsedBeforePause = s.elapsedBeforePause;
+        timerId = setInterval(tick, 200);
+      } else {
+        onComplete();
+        return;
+      }
+    }
+  } catch { /* ignore corrupt state */ }
+}
+
+// --- Init ---
+progressRing.style.strokeDasharray = CIRCUMFERENCE;
+progressRing.style.strokeDashoffset = '0';
+loadState();
+updateDisplay();
+</script>
+</body>
+</html>
